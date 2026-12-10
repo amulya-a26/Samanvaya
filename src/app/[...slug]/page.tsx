@@ -1,7 +1,7 @@
 "use client";
 import { usePathname } from "next/navigation";
 import Link from "next/link";
-import { useState } from "react";
+import {useState, Suspense } from "react";
 import {
  Layers3, ShieldCheck, LayoutDashboard, FolderKanban, Sparkles, FileSearch, FileText,
  Target, ShieldAlert, ListTodo, Users, Library, Files, ChartNoAxesCombined,
@@ -110,7 +110,7 @@ function PageContent({page}:{page:string}) {
  </div>;
 }
 
-export default function Workspace() {
+function WorkspaceContent() {
  const pathname=usePathname();
  const page=pathname.split("/").filter(Boolean)[0]||"dashboard";
  const [collapsed,setCollapsed]=useState(false);
@@ -135,4 +135,13 @@ export default function Workspace() {
    <footer className="app-footer"><span>© 2026 SAMANVAYA · THE ROSTERS</span><span>Evidence first. Clarity always.</span></footer>
   </div>
  </div>;
+}
+
+
+export default function Workspace() {
+  return (
+    <Suspense fallback={<div className="min-h-screen flex items-center justify-center">Loading SAMANVAYA...</div>}>
+      <WorkspaceContent />
+    </Suspense>
+  );
 }

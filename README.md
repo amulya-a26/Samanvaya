@@ -1,8 +1,9 @@
 # SAMANVAYA
+### From Ideas to Execution.
 
-Project Collaboration & Intelligent Brief Management Platform.
+SAMANVAYA is a project collaboration and intelligent brief management platform.
 
-## Frontend
+## Technology
 - Next.js
 - React
 - TypeScript
@@ -10,28 +11,37 @@ Project Collaboration & Intelligent Brief Management Platform.
 - Lucide React
 - Framer Motion
 
-## Project structure
-- `src/app/` - Frontend pages and routes
-- `src/components/` - Reusable UI components
-- `src/lib/api/` - Frontend API integration layer
-- `src/types/` - Shared TypeScript types
-- `backend/` - Reserved for backend development
-- `ml/` - Reserved for machine learning development
-- `docs/` - Project documentation
+## Repository structure
 
-## Run locally
+| Directory | Purpose |
+|---|---|
+| `src/app/` | Frontend pages and routes |
+| `src/components/` | Reusable frontend components |
+| `src/lib/api/` | Frontend API integration |
+| `src/types/` | Shared TypeScript types |
+| `backend/` | Backend implementation by backend team |
+| `ml/` | Machine learning implementation by ML team |
+| `docs/` | Architecture and API documentation |
+| `public/` | Static frontend assets |
+
+## Run the frontend
+
 ```bash
 npm install
 npm run dev
 ```
 
-## Team development
-The frontend is the initial contribution. Backend and ML implementations
-will be developed and integrated by their respective contributors.
+## Team collaboration
 
-Please use separate feature branches and coordinate API contracts
-before connecting services.
+The existing Next.js application is the frontend contribution.
+Backend and ML contributors can add their implementations in their
+respective directories and integrate through documented APIs.
 
-## Current implementation
-Some frontend interactions use demo data. Authentication, persistent
-storage, real AI processing and backend services are not yet connected.
+Create feature branches and use pull requests. Coordinate API
+contracts before connecting services.
+
+## Current status
+
+Some frontend interactions currently use demonstration data.
+Real authentication, database persistence, document processing,
+backend services and ML inference require integration.

@@ -1,0 +1,5 @@
+# Add these lines to your existing .env.example (do not commit .env.local):
+GEMINI_API_KEY=
+GEMINI_MODEL=gemini-3.5-flash-lite
+# true = always use the labelled rule-based mock instead of the AI
+USE_MOCK_AI=false

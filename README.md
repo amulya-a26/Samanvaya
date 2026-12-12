@@ -1,4 +1,4 @@
-# BriefReady: Backend and validation (Member 3, Aduma Amulya)
+# BriefReady: Backend and validation 
 
 This is a Next.js project you can run as it is. It holds the API route, the evidence validation, the deterministic gap checks and the brief and checklist generation.
 
@@ -31,7 +31,7 @@ cp .env.example .env.local   # then add ANTHROPIC_API_KEY
 
 Without a key, or when the AI call fails, the API falls back to a rule-based analyser. That output is marked `"source": "mock"` and carries a `notice` that explains why.
 
-## Files owned by Amulya
+## Files owned by backend
 
 | File | Purpose |
 |---|---|

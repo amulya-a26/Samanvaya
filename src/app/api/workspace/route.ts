@@ -1,7 +1,9 @@
-import { NextResponse } from "next/server";
+import { connection, NextResponse } from "next/server";
 import { getOrCreateWorkspace } from "@/lib/supabase/workspace";
 
 export async function GET() {
+  await connection();
+
   try {
     const workspace = await getOrCreateWorkspace();
 

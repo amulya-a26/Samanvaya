@@ -47,3 +47,14 @@ next-env.d.ts
 node_modules/
 
 !.env.example
+
+# Local backup files
+*.bak
+*.backup
+*.before-dashboard
+*.connected-backup
+*.history.bak
+.samanvaya-backup/
+
+# Build cache
+*.tsbuildinfo

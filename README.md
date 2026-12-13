@@ -1,47 +1,31 @@
 # SAMANVAYA
 ### From Ideas to Execution.
 
-SAMANVAYA is a project collaboration and intelligent brief management platform.
+Project collaboration and intelligent brief management platform.
 
-## Technology
-- Next.js
-- React
-- TypeScript
-- Tailwind CSS
-- Lucide React
-- Framer Motion
+## Frontend
+Next.js 16, React, TypeScript, Tailwind CSS, Framer Motion and Lucide React.
 
-## Repository structure
+## Project structure
+- src/app - Frontend pages and API routes
+- src/components - Reusable frontend components
+- src/ai - AI analysis integration
+- src/lib - Validation and brief-generation utilities
+- src/types - Shared data contracts
+- backend - Python backend and ML model files
+- ml - ML documentation
+- docs - Project documentation
 
-| Directory | Purpose |
-|---|---|
-| `src/app/` | Frontend pages and routes |
-| `src/components/` | Reusable frontend components |
-| `src/lib/api/` | Frontend API integration |
-| `src/types/` | Shared TypeScript types |
-| `backend/` | Backend implementation by backend team |
-| `ml/` | Machine learning implementation by ML team |
-| `docs/` | Architecture and API documentation |
-| `public/` | Static frontend assets |
-
-## Run the frontend
-
-```bash
+## Run frontend
 npm install
 npm run dev
-```
 
-## Team collaboration
+## Validation tests
+npm run test:validation
 
-The existing Next.js application is the frontend contribution.
-Backend and ML contributors can add their implementations in their
-respective directories and integrate through documented APIs.
+## Environment
+Copy .env.example to .env.local and configure the required keys.
+Never commit real API keys.
 
-Create feature branches and use pull requests. Coordinate API
-contracts before connecting services.
-
-## Current status
-
-Some frontend interactions currently use demonstration data.
-Real authentication, database persistence, document processing,
-backend services and ML inference require integration.
+Some frontend modules still use demonstration data. Backend integration
+and production authentication must be tested before deployment.

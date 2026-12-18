@@ -37,6 +37,8 @@ let containerPromise: Promise<WebContainer> | null = null;
 
 // Reuse dependencies while the shared WebContainer and its filesystem remain alive.
 let installedDependenciesFingerprint: string | null = null;
+// Tracks only files mounted by this preview; never includes node_modules.
+const mountedProjectFiles = new Set<string>();
 
 function getContainer() {
   if (!containerPromise) {
@@ -121,6 +123,7 @@ export default function WebContainerPreview({
 
   const containerRef = useRef<WebContainer | null>(null);
   const processRef = useRef<{ kill: () => void } | null>(null);
+  const installProcessRef = useRef<{ kill: () => void } | null>(null);
   const logRef = useRef<HTMLDivElement>(null);
   const filesRef = useRef(files);
   const repairingRef = useRef(false);
@@ -128,10 +131,30 @@ export default function WebContainerPreview({
   const errorBufferRef = useRef("");
   const serverReadyRef = useRef(false);
   const generationRef = useRef(0);
+  const serverReadyUnsubscribeRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     filesRef.current = files;
   }, [files]);
+
+  // Stop this preview's process and detach its listeners when its
+  // component unmounts or its generated run is replaced.
+  useEffect(() => {
+    return () => {
+      stoppedRef.current = true;
+      generationRef.current += 1;
+
+      serverReadyUnsubscribeRef.current?.();
+      serverReadyUnsubscribeRef.current = null;
+
+      processRef.current?.kill();
+      processRef.current = null;
+      installProcessRef.current?.kill();
+      installProcessRef.current = null;
+
+      containerRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     logRef.current?.scrollTo({
@@ -211,7 +234,8 @@ export default function WebContainerPreview({
   async function installDependencies(
     container: WebContainer,
     packageContent?: string,
-    lockContent?: string
+    lockContent?: string,
+    expectedGeneration = generationRef.current
   ) {
     const packageFile = filesRef.current.find(
       file => file.path === "package.json"
@@ -245,9 +269,30 @@ export default function WebContainerPreview({
       "--no-fund"
     ]);
 
+    if (
+      expectedGeneration !== generationRef.current ||
+      stoppedRef.current
+    ) {
+      install.kill();
+      return;
+    }
+
+    installProcessRef.current = install;
+
     const outputPromise = readOutput(install.output);
     const exitCode = await install.exit;
     const output = await outputPromise;
+
+    if (installProcessRef.current === install) {
+      installProcessRef.current = null;
+    }
+
+    if (
+      expectedGeneration !== generationRef.current ||
+      stoppedRef.current
+    ) {
+      return;
+    }
 
     if (exitCode !== 0) {
       throw new Error(
@@ -259,8 +304,16 @@ export default function WebContainerPreview({
     addLog("Dependencies installed and cached successfully.");
   }
 
-  async function startDevelopmentServer(container: WebContainer) {
-    stoppedRef.current = false;
+  async function startDevelopmentServer(
+    container: WebContainer,
+    expectedGeneration = generationRef.current
+  ) {
+    if (
+      expectedGeneration !== generationRef.current ||
+      stoppedRef.current
+    ) {
+      return;
+    }
     serverReadyRef.current = false;
     errorBufferRef.current = "";
 
@@ -271,8 +324,16 @@ export default function WebContainerPreview({
       "run", "dev", "--", "--hostname", "0.0.0.0"
     ]);
 
+    if (
+      expectedGeneration !== generationRef.current ||
+      stoppedRef.current
+    ) {
+      process.kill();
+      return;
+    }
+
     processRef.current = process;
-    const currentGeneration = generationRef.current;
+    const currentGeneration = expectedGeneration;
 
     void readOutput(process.output, true);
 
@@ -309,6 +370,7 @@ export default function WebContainerPreview({
     errorBufferRef.current = "";
     stoppedRef.current = false;
     generationRef.current += 1;
+    const runGeneration = generationRef.current;
 
     try {
       if (!window.crossOriginIsolated) {
@@ -342,7 +404,7 @@ export default function WebContainerPreview({
         }
 
         const hasTypeScript = filesRef.current.some(file =>
-          /\\.(ts|tsx)$/.test(file.path)
+          /\.(ts|tsx)$/.test(file.path)
         );
 
         if (hasTypeScript && !allDependencies["@types/react"]) {
@@ -390,52 +452,6 @@ export default function WebContainerPreview({
         return { ...file, content: JSON.stringify(pkg, null, 2) };
       });
 
-      // NAVAL_HEADING_NORMALIZATION
-      // Inspect and correct the exact generated source before mounting.
-      let headingFixCount = 0;
-      let navalFileFound = false;
-
-      for (const file of currentFiles) {
-        if (file.path.toLowerCase().endsWith("navalstore.ts")) {
-          navalFileFound = true;
-          addLog(`Inspecting generated source: ${file.path}`);
-
-          const headingLines = file.content
-            .split("\n")
-            .filter(line => /heading\s*:/i.test(line));
-
-          for (const line of headingLines) {
-            addLog(`BEFORE: ${line.trim()}`);
-          }
-        }
-
-        const corrected = file.content.replace(
-          /(\bheading\s*:\s*)0+([0-9]+)(?=\s*[,}\]])/gi,
-          (_match, prefix, digits) => {
-            headingFixCount++;
-            return prefix + digits;
-          }
-        );
-
-        file.content = corrected;
-
-        if (file.path.toLowerCase().endsWith("navalstore.ts")) {
-          const headingLines = file.content
-            .split("\n")
-            .filter(line => /heading\s*:/i.test(line));
-
-          for (const line of headingLines) {
-            addLog(`AFTER: ${line.trim()}`);
-          }
-        }
-      }
-
-      addLog(
-        navalFileFound
-          ? `Naval store inspected. Corrections applied: ${headingFixCount}`
-          : "WARNING: navalStore.ts was not present in the selected run files."
-      );
-
       const packageFile = currentFiles.find(
         file => file.path === "package.json"
       );
@@ -454,9 +470,48 @@ export default function WebContainerPreview({
       addLog("Booting WebContainer...");
 
       const container = await getContainer();
+
+      if (
+        runGeneration !== generationRef.current ||
+        stoppedRef.current
+      ) return;
+
       containerRef.current = container;
 
+      const nextProjectPaths = new Set(
+        currentFiles
+          .map(file => file.path.split("/").filter(Boolean).join("/"))
+          .filter(Boolean)
+      );
+
+      // Remove only obsolete files previously mounted by this preview.
+      for (const oldPath of mountedProjectFiles) {
+        if (nextProjectPaths.has(oldPath)) continue;
+
+        if (
+          runGeneration !== generationRef.current ||
+          stoppedRef.current
+        ) return;
+
+        await container.fs.rm(oldPath, { force: true });
+      }
+
+      if (
+        runGeneration !== generationRef.current ||
+        stoppedRef.current
+      ) return;
+
       await container.mount(createFileTree(currentFiles));
+
+      if (
+        runGeneration !== generationRef.current ||
+        stoppedRef.current
+      ) return;
+
+      mountedProjectFiles.clear();
+      for (const projectPath of nextProjectPaths) {
+        mountedProjectFiles.add(projectPath);
+      }
 
       addLog(`Mounted ${currentFiles.length} project files.`);
 
@@ -470,17 +525,41 @@ export default function WebContainerPreview({
         lockFile?.content
       );
 
-      container.on("server-ready", (port, url) => {
-        serverReadyRef.current = true;
-        setPreviewUrl(url);
-        setRunning(true);
-        setBooting(false);
-        setStatus(`Application running on port ${port}`);
-        addLog(`Preview server ready: ${url}`);
-      });
+      if (
+        runGeneration !== generationRef.current ||
+        stoppedRef.current
+      ) return;
 
-      await startDevelopmentServer(container);
+      serverReadyUnsubscribeRef.current?.();
+
+      const currentGeneration = runGeneration;
+
+      serverReadyUnsubscribeRef.current = container.on(
+        "server-ready",
+        (port, url) => {
+          if (
+            currentGeneration !== generationRef.current ||
+            stoppedRef.current
+          ) {
+            return;
+          }
+
+          serverReadyRef.current = true;
+          setPreviewUrl(url);
+          setRunning(true);
+          setBooting(false);
+          setStatus(`Application running on port ${port}`);
+          addLog(`Preview server ready: ${url}`);
+        }
+      );
+
+      await startDevelopmentServer(container, runGeneration);
     } catch (e) {
+      if (
+        runGeneration !== generationRef.current ||
+        stoppedRef.current
+      ) return;
+
       const message = e instanceof Error ? e.message : "Unknown runtime error.";
 
       setError(message);
@@ -520,9 +599,11 @@ export default function WebContainerPreview({
     addLog("Sending error details and source files to Gemini...");
 
     const container = containerRef.current;
+    let repairGeneration = generationRef.current;
 
     try {
       generationRef.current += 1;
+      repairGeneration = generationRef.current;
       processRef.current?.kill();
       processRef.current = null;
       setRunning(false);
@@ -540,7 +621,17 @@ export default function WebContainerPreview({
         }
       );
 
+      if (
+        repairGeneration !== generationRef.current ||
+        stoppedRef.current
+      ) return;
+
       const result = await response.json() as RepairResult;
+
+      if (
+        repairGeneration !== generationRef.current ||
+        stoppedRef.current
+      ) return;
 
       if (!response.ok || !result.success || !result.changes?.length) {
         throw new Error(result.error || "AI could not repair this error.");
@@ -557,11 +648,14 @@ export default function WebContainerPreview({
       let dependenciesChanged = false;
 
       for (const change of result.changes) {
+        if (
+          repairGeneration !== generationRef.current ||
+          stoppedRef.current
+        ) return;
+
         const wasExisting = filesRef.current.some(
           file => file.path === change.path
         );
-
-        updateLocalFile(change.path, change.content, change.language);
 
         const parent = change.path.split("/").slice(0, -1).join("/");
 
@@ -569,7 +663,14 @@ export default function WebContainerPreview({
           await container.fs.mkdir(parent, { recursive: true });
         }
 
+        if (
+          repairGeneration !== generationRef.current ||
+          stoppedRef.current
+        ) return;
+
+        updateLocalFile(change.path, change.content, change.language);
         await container.fs.writeFile(change.path, change.content);
+        mountedProjectFiles.add(change.path);
 
         if (change.path === "package.json") {
           dependenciesChanged = true;
@@ -584,13 +685,33 @@ export default function WebContainerPreview({
       setError("");
       setStatus("Repair applied. Restarting application...");
 
+      if (
+        repairGeneration !== generationRef.current ||
+        stoppedRef.current
+      ) return;
+
       if (dependenciesChanged) {
-        await installDependencies(container);
+        await installDependencies(
+          container,
+          undefined,
+          undefined,
+          repairGeneration
+        );
       }
 
-      await startDevelopmentServer(container);
+      if (
+        repairGeneration !== generationRef.current ||
+        stoppedRef.current
+      ) return;
+
+      await startDevelopmentServer(container, repairGeneration);
       addLog("AI repair applied. Restarting the development preview...");
     } catch (e) {
+      if (
+        repairGeneration !== generationRef.current ||
+        stoppedRef.current
+      ) return;
+
       const message = e instanceof Error ? e.message : "Repair failed.";
 
       setError(message);
@@ -599,16 +720,24 @@ export default function WebContainerPreview({
       setBooting(false);
       addLog(`REPAIR ERROR: ${message}`);
     } finally {
-      repairingRef.current = false;
-      setRepairing(false);
+      if (repairGeneration === generationRef.current) {
+        repairingRef.current = false;
+        setRepairing(false);
+      }
     }
   }
 
   function stopProject() {
     stoppedRef.current = true;
     generationRef.current += 1;
+    serverReadyUnsubscribeRef.current?.();
+    serverReadyUnsubscribeRef.current = null;
+
     processRef.current?.kill();
     processRef.current = null;
+    installProcessRef.current?.kill();
+    installProcessRef.current = null;
+    repairingRef.current = false;
 
     setRunning(false);
     setBooting(false);

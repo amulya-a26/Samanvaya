@@ -219,6 +219,7 @@ export default function WebContainerPreview({
   const installProcessRef = useRef<{ kill: () => void } | null>(null);
   const logRef = useRef<HTMLDivElement>(null);
   const filesRef = useRef(files);
+  const mountedContentsRef = useRef<Map<string, string>>(new Map());
   const repairingRef = useRef(false);
   const stoppedRef = useRef(false);
   const errorBufferRef = useRef("");
@@ -228,7 +229,40 @@ export default function WebContainerPreview({
 
   useEffect(() => {
     filesRef.current = files;
-  }, [files]);
+
+    const container = containerRef.current;
+    if (!container || !running || !isRuntimeOwner(ownerId)) return;
+
+    let cancelled = false;
+
+    void (async () => {
+      for (const file of files) {
+        if (cancelled) return;
+        if (mountedContentsRef.current.get(file.path) === file.content) continue;
+
+        const parent = file.path.split("/").slice(0, -1).join("/");
+        if (parent) {
+          await container.fs.mkdir(parent, { recursive: true });
+        }
+
+        if (cancelled || !isRuntimeOwner(ownerId)) return;
+
+        await container.fs.writeFile(file.path, file.content);
+        mountedContentsRef.current.set(file.path, file.content);
+        addLog(`Live preview updated: ${file.path}`);
+      }
+    })().catch(error => {
+      if (!cancelled) {
+        const message = error instanceof Error ? error.message : "File sync failed.";
+        setError(message);
+        addLog(`Preview sync error: ${message}`);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [files, running, ownerId]);
 
   // Stop this preview's process and detach its listeners when its
   // component unmounts or its generated run is replaced.
@@ -576,6 +610,98 @@ export default function WebContainerPreview({
         return { ...file, content: JSON.stringify(pkg, null, 2) };
       });
 
+
+      // SAMANVAYA_PREVIEW_STYLE_GUARD
+      const layoutFile = currentFiles.find(file =>
+        ["src/app/layout.tsx", "src/app/layout.ts",
+         "src/app/layout.jsx", "src/app/layout.js",
+         "app/layout.tsx", "app/layout.ts",
+         "app/layout.jsx", "app/layout.js"].includes(file.path)
+      );
+
+      if (layoutFile) {
+        const appRoot = layoutFile.path.split("/").slice(0, -1).join("/");
+        const cssPath = `${appRoot}/samanvaya-preview.css`;
+
+        const fallbackCss = `
+:root {
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: #172033;
+  background: #f5f7fb;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body { min-height: 100%; margin: 0; }
+body { color: #172033; background: #f5f7fb; line-height: 1.6; }
+a { color: #5146d8; text-decoration: none; }
+a:hover { text-decoration: underline; }
+img, video { max-width: 100%; height: auto; }
+button, input, select, textarea { font: inherit; }
+button { cursor: pointer; }
+input, select, textarea {
+  max-width: 100%;
+  border: 1px solid #d9dfeb;
+  border-radius: 9px;
+  padding: .65rem .8rem;
+}
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 1rem;
+  padding: 1rem clamp(1rem, 4vw, 3rem);
+  background: white;
+  border-bottom: 1px solid #e5eaf2;
+}
+nav { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; }
+main {
+  width: min(1200px, calc(100% - 2rem));
+  margin-inline: auto;
+  padding-block: clamp(1.5rem, 4vw, 3rem);
+}
+h1, h2, h3, h4 { color: #172033; line-height: 1.2; }
+h1 { font-size: clamp(2rem, 4vw, 3.25rem); letter-spacing: -.035em; }
+h2 { font-size: clamp(1.4rem, 2.5vw, 2rem); }
+p { color: #596579; }
+section, article {
+  margin-block: 1.25rem;
+  border-radius: 14px;
+}
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: .75rem; border-bottom: 1px solid #e5eaf2; text-align: left; }
+@media (max-width: 640px) {
+  header { align-items: flex-start; }
+  main { width: calc(100% - 1.25rem); }
+  nav { gap: .65rem; }
+  table { display: block; overflow-x: auto; }
+}
+`;
+
+        const existingCss = currentFiles.find(file => file.path === cssPath);
+        if (existingCss) {
+          existingCss.content = fallbackCss;
+        } else {
+          currentFiles.push({
+            path: cssPath,
+            content: fallbackCss,
+            language: "css"
+          });
+        }
+
+        const importLine = 'import "./samanvaya-preview.css";';
+        if (!layoutFile.content.includes(importLine)) {
+          const directive = layoutFile.content.match(/^(['"])use client\1;?\s*/);
+          const offset = directive ? directive[0].length : 0;
+          layoutFile.content =
+            layoutFile.content.slice(0, offset) +
+            importLine + "\n" +
+            layoutFile.content.slice(offset);
+        }
+      }
+
       validateProjectFiles(currentFiles);
 
       addLog("Project preflight validation passed.");
@@ -634,6 +760,9 @@ export default function WebContainerPreview({
       ) return;
 
       await container.mount(createFileTree(currentFiles));
+      mountedContentsRef.current = new Map(
+        currentFiles.map(file => [file.path, file.content])
+      );
 
       if (
         runGeneration !== generationRef.current ||

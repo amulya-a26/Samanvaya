@@ -129,6 +129,14 @@ Rules:
 - Generate a coherent multi-file project, not a single HTML page.
 - Preserve the brief's requirements, modules, roles, workflows and acceptance criteria.
 - For web, prefer a Next.js App Router TypeScript project.
+- WEB DESIGN IS MANDATORY: build a polished, professional, visually complete product interface, not plain HTML.
+- Create a consistent design system with deliberate typography, colors, spacing, responsive layouts, navigation, cards, forms, buttons, tables and page sections.
+- Every page must be styled. Never rely on default browser fonts, blue underlined links, unstyled buttons or default HTML layouts.
+- Include a substantial global CSS stylesheet at app/globals.css or src/app/globals.css and import it from the root layout.
+- Prefer regular CSS or CSS Modules. If using Tailwind, include compatible dependencies, Tailwind configuration, PostCSS configuration, correct content paths and the required CSS directives.
+- Ensure the stylesheet exists, is imported by the root layout and contains actual styling rules.
+- Make the interface responsive for mobile, tablet and desktop. Do not use external fonts or remote assets.
+- Before returning, verify that the root layout, page components and stylesheet paths are consistent.
 - For React projects, use "lucide-react": "^1.89.0" when icons are needed.
 - Never invent package names or version numbers. Use only known published versions.
 - Ensure package.json dependencies are valid and compatible with the selected framework.
@@ -203,7 +211,16 @@ Rules:
     }
 
     const seen = new Set<string>();
-    const files = generated.files.map((file: any) => {
+
+    type GeneratedStudioFile = {
+      run_id: string | null;
+      path: string;
+      content: string;
+      language: string;
+    };
+
+    const files: GeneratedStudioFile[] = generated.files.map(
+      (file: any): GeneratedStudioFile => {
       if (!safePath(file.path)) throw new Error("The AI returned an unsafe file path.");
       if (seen.has(file.path)) throw new Error("The AI returned duplicate file paths.");
       seen.add(file.path);
@@ -232,6 +249,127 @@ Rules:
         language: String(file.language || "text").slice(0, 40)
       };
     });
+
+
+    // SAMANVAYA_STYLE_GUARD
+    // Prevent a successful generation from producing an unstyled Next.js preview.
+    if (platform === "web") {
+      const appRoot = ["src/app", "app"].find(root =>
+        ["tsx", "ts", "jsx", "js"].some(ext =>
+          files.some(file => file.path === `${root}/layout.${ext}`)
+        )
+      );
+
+      if (appRoot) {
+        const layout = files.find(file =>
+          ["tsx", "ts", "jsx", "js"].some(ext =>
+            file.path === `${appRoot}/layout.${ext}`
+          )
+        );
+
+        if (layout) {
+          const cssFiles = files.filter(file => file.path.endsWith(".css"));
+          const hasUsableStyles = cssFiles.some(file =>
+            file.content.length > 180 &&
+            (
+              /@tailwind\s+base/.test(file.content) ||
+              /@import\s+["']tailwindcss["']/.test(file.content) ||
+              file.content.includes("{") && file.content.includes("}")
+            )
+          );
+
+          const hasCssImport =
+            /\bimport\s+(?:[^;]*?\s+from\s+)?["'][^"']+\.css["']/.test(layout.content);
+
+          if (!hasUsableStyles || !hasCssImport) {
+            const cssPath = `${appRoot}/samanvaya-preview.css`;
+
+            const fallbackCss = `
+:root {
+  color-scheme: light;
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #182235;
+  background: #f5f7fb;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body { min-height: 100%; margin: 0; }
+body { color: #182235; background: #f5f7fb; font-family: inherit; line-height: 1.6; }
+a { color: #5145cd; text-decoration: none; }
+a:hover { text-decoration: underline; }
+img, video, svg { max-width: 100%; }
+button, input, select, textarea { font: inherit; }
+button { cursor: pointer; }
+input, select, textarea {
+  max-width: 100%;
+  border: 1px solid #d8deea;
+  border-radius: 9px;
+  padding: .65rem .8rem;
+}
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 1rem;
+  padding: 1rem clamp(1rem, 4vw, 3rem);
+  background: #fff;
+  border-bottom: 1px solid #e6eaf1;
+}
+nav { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; }
+main {
+  width: min(1200px, calc(100% - 2rem));
+  margin-inline: auto;
+  padding-block: clamp(1.5rem, 4vw, 3rem);
+}
+h1, h2, h3, h4 { color: #172033; line-height: 1.2; }
+h1 { font-size: clamp(2rem, 4vw, 3.25rem); letter-spacing: -.035em; }
+h2 { font-size: clamp(1.4rem, 2.5vw, 2rem); }
+p { color: #596579; }
+button, [role="button"] {
+  border-radius: 9px;
+}
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: .75rem; border-bottom: 1px solid #e6eaf1; text-align: left; }
+@media (max-width: 640px) {
+  header { align-items: flex-start; }
+  nav { gap: .65rem; }
+  main { width: min(100% - 1.25rem, 1200px); }
+  table { display: block; overflow-x: auto; }
+}
+`;
+
+            let fallbackFile = files.find(file => file.path === cssPath);
+
+            if (!fallbackFile) {
+              files.push({
+                run_id: runId,
+                path: cssPath,
+                content: fallbackCss,
+                language: "css"
+              });
+            } else if (fallbackFile.content.length < 180) {
+              fallbackFile.content = fallbackCss;
+            }
+
+            const importLine = `import "./samanvaya-preview.css";`;
+
+            if (!layout.content.includes(importLine)) {
+              const clientDirective = layout.content.match(
+                /^(['"])use client\1;\s*/
+              );
+
+              layout.content = clientDirective
+                ? clientDirective[0] + importLine + "\n" +
+                  layout.content.slice(clientDirective[0].length)
+                : importLine + "\n" + layout.content;
+            }
+          }
+        }
+      }
+    }
 
     const architecture = generated.architecture || {};
     const commands = Array.isArray(generated.commands) ? generated.commands : [];

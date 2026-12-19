@@ -661,17 +661,18 @@ export default function DevelopmentStudio() {
                   </div>
                 )}
 
-                {panel === "preview" && (
-                  <div className="p-4 md:p-6 bg-[#080d18] min-h-[65vh]">
-                    <WebContainerPreview
-                      key={activeRun.id}
-                      files={activeRun.files || []}
-                      projectName={activeRun.name}
-                      projectId={projectId}
-                      runId={activeRun.id}
-                    />
-                  </div>
-                )}
+                <div
+                  className={`${panel === "preview" ? "block" : "hidden"} p-4 md:p-6 bg-[#080d18] min-h-[65vh]`}
+                  aria-hidden={panel !== "preview"}
+                >
+                  <WebContainerPreview
+                    key={activeRun.id}
+                    files={activeRun.files || []}
+                    projectName={activeRun.name}
+                    projectId={projectId}
+                    runId={activeRun.id}
+                  />
+                </div>
 
                 {panel === "architecture" && (
                   <div className="p-5 md:p-7 min-h-[65vh] space-y-6">

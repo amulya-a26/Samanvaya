@@ -1,7 +1,16 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { WebContainer, type FileSystemTree } from "@webcontainer/api";
+import { useEffect, useId, useRef, useState } from "react";
+import { type WebContainer, type FileSystemTree } from "@webcontainer/api";
+import {
+  acquireWebContainer,
+  getInstalledDependenciesFingerprint,
+  getMountedProjectFiles,
+  isRuntimeOwner,
+  releaseWebContainer,
+  setInstalledDependenciesFingerprint
+} from "@/lib/studio/webcontainer-runtime";
+import { validateStudioFileSet } from "@/lib/studio/validate-project-files";
 import {
   Play, Loader2, Monitor, Terminal, AlertCircle,
   CheckCircle2, Sparkles, Wrench, RefreshCw
@@ -33,33 +42,110 @@ type RepairResult = {
   error?: string;
 };
 
-let containerPromise: Promise<WebContainer> | null = null;
+function validateProjectFiles(files: StudioFile[]) {
+  validateStudioFileSet(files, { maxFiles: 40, maxFileSize: 80_000 });
 
-// Reuse dependencies while the shared WebContainer and its filesystem remain alive.
-let installedDependenciesFingerprint: string | null = null;
-// Tracks only files mounted by this preview; never includes node_modules.
-const mountedProjectFiles = new Set<string>();
-
-function getContainer() {
-  if (!containerPromise) {
-    containerPromise = WebContainer.boot().catch(error => {
-      containerPromise = null;
-      throw error;
-    });
+  if (!Array.isArray(files) || files.length === 0) {
+    throw new Error("The project has no files to execute.");
   }
-  return containerPromise;
+
+  if (files.length > 40) {
+    throw new Error("The project exceeds the 40-file execution limit.");
+  }
+
+  const paths = new Set<string>();
+  const pathTypes = new Map<string, "file" | "directory">();
+
+  for (const file of files) {
+    if (!file || typeof file.path !== "string" ||
+        typeof file.content !== "string") {
+      throw new Error("A project file has an invalid path or content.");
+    }
+
+    const normalized = file.path;
+    const parts = normalized.split("/");
+
+    if (
+      !normalized ||
+      normalized.length > 180 ||
+      normalized.startsWith("/") ||
+      normalized.includes("\\") ||
+      !/^[a-zA-Z0-9_./@-]+$/.test(normalized) ||
+      parts.some(part => !part || part === "." || part === "..")
+    ) {
+      throw new Error(`Unsafe or invalid project file path: ${normalized}`);
+    }
+
+    if (paths.has(normalized)) {
+      throw new Error(`Duplicate project file: ${normalized}`);
+    }
+
+    if (file.content.length > 80_000) {
+      throw new Error(`Project file exceeds the 80 KB limit: ${normalized}`);
+    }
+
+    paths.add(normalized);
+
+    for (let i = 1; i < parts.length; i++) {
+      const parent = parts.slice(0, i).join("/");
+      if (pathTypes.get(parent) === "file") {
+        throw new Error(`File/folder conflict: ${parent}`);
+      }
+      pathTypes.set(parent, "directory");
+    }
+
+    if (pathTypes.get(normalized) === "directory") {
+      throw new Error(`File/folder conflict: ${normalized}`);
+    }
+
+    pathTypes.set(normalized, "file");
+  }
+
+  const packageFile = files.find(file => file.path === "package.json");
+
+  if (!packageFile) {
+    throw new Error("This project has no package.json.");
+  }
+
+  let manifest: any;
+
+  try {
+    manifest = JSON.parse(packageFile.content);
+  } catch {
+    throw new Error("package.json contains invalid JSON.");
+  }
+
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
+    throw new Error("package.json must contain a JSON object.");
+  }
+
+  if (
+    !manifest.scripts ||
+    typeof manifest.scripts !== "object" ||
+    typeof manifest.scripts.dev !== "string" ||
+    !manifest.scripts.dev.trim()
+  ) {
+    throw new Error("package.json must define a non-empty development script.");
+  }
+
+  for (const field of ["dependencies", "devDependencies"]) {
+    if (
+      manifest[field] !== undefined &&
+      (!manifest[field] || typeof manifest[field] !== "object" ||
+       Array.isArray(manifest[field]))
+    ) {
+      throw new Error(`package.json has an invalid ${field} section.`);
+    }
+  }
+
+  return manifest;
 }
 
 function createFileTree(files: StudioFile[]): FileSystemTree {
   const root: FileSystemTree = {};
 
   for (const file of files) {
-    const parts = file.path.split("/").filter(Boolean);
-
-    if (!parts.length || parts.some(p => p === "." || p === "..")) {
-      continue;
-    }
-
+    const parts = file.path.split("/");
     let current = root;
 
     for (let i = 0; i < parts.length - 1; i++) {
@@ -78,7 +164,13 @@ function createFileTree(files: StudioFile[]): FileSystemTree {
       current = node.directory;
     }
 
-    current[parts[parts.length - 1]] = {
+    const filename = parts[parts.length - 1];
+
+    if (current[filename]) {
+      throw new Error(`Duplicate or conflicting project path: ${file.path}`);
+    }
+
+    current[filename] = {
       file: { contents: file.content }
     };
   }
@@ -121,6 +213,7 @@ export default function WebContainerPreview({
   const [repairCount, setRepairCount] = useState(0);
   const [repairAvailable, setRepairAvailable] = useState(false);
 
+  const ownerId = useId();
   const containerRef = useRef<WebContainer | null>(null);
   const processRef = useRef<{ kill: () => void } | null>(null);
   const installProcessRef = useRef<{ kill: () => void } | null>(null);
@@ -153,6 +246,7 @@ export default function WebContainerPreview({
       installProcessRef.current = null;
 
       containerRef.current = null;
+      releaseWebContainer(ownerId);
     };
   }, []);
 
@@ -254,7 +348,7 @@ export default function WebContainerPreview({
 
     const fingerprint = JSON.stringify([manifest, lock]);
 
-    if (installedDependenciesFingerprint === fingerprint) {
+    if (getInstalledDependenciesFingerprint() === fingerprint) {
       addLog("Dependencies already installed for this manifest. Reusing WebContainer cache.");
       return;
     }
@@ -271,7 +365,8 @@ export default function WebContainerPreview({
 
     if (
       expectedGeneration !== generationRef.current ||
-      stoppedRef.current
+      stoppedRef.current ||
+      !isRuntimeOwner(ownerId)
     ) {
       install.kill();
       return;
@@ -289,7 +384,8 @@ export default function WebContainerPreview({
 
     if (
       expectedGeneration !== generationRef.current ||
-      stoppedRef.current
+      stoppedRef.current ||
+      !isRuntimeOwner(ownerId)
     ) {
       return;
     }
@@ -300,7 +396,7 @@ export default function WebContainerPreview({
       );
     }
 
-    installedDependenciesFingerprint = fingerprint;
+    setInstalledDependenciesFingerprint(fingerprint);
     addLog("Dependencies installed and cached successfully.");
   }
 
@@ -310,12 +406,38 @@ export default function WebContainerPreview({
   ) {
     if (
       expectedGeneration !== generationRef.current ||
-      stoppedRef.current
+      stoppedRef.current ||
+      !isRuntimeOwner(ownerId)
     ) {
       return;
     }
     serverReadyRef.current = false;
     errorBufferRef.current = "";
+
+    // Rebind readiness to every server generation, including AI restarts.
+    serverReadyUnsubscribeRef.current?.();
+
+    const currentGeneration = expectedGeneration;
+
+    serverReadyUnsubscribeRef.current = container.on(
+      "server-ready",
+      (port, url) => {
+        if (
+          currentGeneration !== generationRef.current ||
+          stoppedRef.current ||
+          !isRuntimeOwner(ownerId)
+        ) {
+          return;
+        }
+
+        serverReadyRef.current = true;
+        setPreviewUrl(url);
+        setRunning(true);
+        setBooting(false);
+        setStatus(`Application running on port ${port}`);
+        addLog(`Preview server ready: ${url}`);
+      }
+    );
 
     setStatus("Starting development server...");
     addLog("Launching application development server...");
@@ -326,22 +448,24 @@ export default function WebContainerPreview({
 
     if (
       expectedGeneration !== generationRef.current ||
-      stoppedRef.current
+      stoppedRef.current ||
+      !isRuntimeOwner(ownerId)
     ) {
       process.kill();
       return;
     }
 
     processRef.current = process;
-    const currentGeneration = expectedGeneration;
+    const processGeneration = expectedGeneration;
 
     void readOutput(process.output, true);
 
     void process.exit.then(code => {
       if (
-        currentGeneration !== generationRef.current ||
+        processGeneration !== generationRef.current ||
         stoppedRef.current ||
-        repairingRef.current
+        repairingRef.current ||
+        !isRuntimeOwner(ownerId)
       ) {
         return;
       }
@@ -452,6 +576,10 @@ export default function WebContainerPreview({
         return { ...file, content: JSON.stringify(pkg, null, 2) };
       });
 
+      validateProjectFiles(currentFiles);
+
+      addLog("Project preflight validation passed.");
+
       const packageFile = currentFiles.find(
         file => file.path === "package.json"
       );
@@ -469,11 +597,14 @@ export default function WebContainerPreview({
       setStatus("Starting browser development environment...");
       addLog("Booting WebContainer...");
 
-      const container = await getContainer();
+      const container = await acquireWebContainer(ownerId);
+
+      if (!container) return;
 
       if (
         runGeneration !== generationRef.current ||
-        stoppedRef.current
+        stoppedRef.current ||
+        !isRuntimeOwner(ownerId)
       ) return;
 
       containerRef.current = container;
@@ -485,7 +616,7 @@ export default function WebContainerPreview({
       );
 
       // Remove only obsolete files previously mounted by this preview.
-      for (const oldPath of mountedProjectFiles) {
+      for (const oldPath of getMountedProjectFiles()) {
         if (nextProjectPaths.has(oldPath)) continue;
 
         if (
@@ -494,6 +625,7 @@ export default function WebContainerPreview({
         ) return;
 
         await container.fs.rm(oldPath, { force: true });
+        if (!isRuntimeOwner(ownerId)) return;
       }
 
       if (
@@ -508,9 +640,9 @@ export default function WebContainerPreview({
         stoppedRef.current
       ) return;
 
-      mountedProjectFiles.clear();
+      getMountedProjectFiles().clear();
       for (const projectPath of nextProjectPaths) {
-        mountedProjectFiles.add(projectPath);
+        getMountedProjectFiles().add(projectPath);
       }
 
       addLog(`Mounted ${currentFiles.length} project files.`);
@@ -527,31 +659,9 @@ export default function WebContainerPreview({
 
       if (
         runGeneration !== generationRef.current ||
-        stoppedRef.current
+        stoppedRef.current ||
+        !isRuntimeOwner(ownerId)
       ) return;
-
-      serverReadyUnsubscribeRef.current?.();
-
-      const currentGeneration = runGeneration;
-
-      serverReadyUnsubscribeRef.current = container.on(
-        "server-ready",
-        (port, url) => {
-          if (
-            currentGeneration !== generationRef.current ||
-            stoppedRef.current
-          ) {
-            return;
-          }
-
-          serverReadyRef.current = true;
-          setPreviewUrl(url);
-          setRunning(true);
-          setBooting(false);
-          setStatus(`Application running on port ${port}`);
-          addLog(`Preview server ready: ${url}`);
-        }
-      );
 
       await startDevelopmentServer(container, runGeneration);
     } catch (e) {
@@ -568,6 +678,8 @@ export default function WebContainerPreview({
       setRunning(false);
       addLog(`ERROR: ${message}`);
       setRepairAvailable(true);
+      releaseWebContainer(ownerId);
+      containerRef.current = null;
     }
   }
 
@@ -623,7 +735,8 @@ export default function WebContainerPreview({
 
       if (
         repairGeneration !== generationRef.current ||
-        stoppedRef.current
+        stoppedRef.current ||
+        !isRuntimeOwner(ownerId)
       ) return;
 
       const result = await response.json() as RepairResult;
@@ -668,9 +781,10 @@ export default function WebContainerPreview({
           stoppedRef.current
         ) return;
 
+        if (!isRuntimeOwner(ownerId)) return;
         updateLocalFile(change.path, change.content, change.language);
         await container.fs.writeFile(change.path, change.content);
-        mountedProjectFiles.add(change.path);
+        getMountedProjectFiles().add(change.path);
 
         if (change.path === "package.json") {
           dependenciesChanged = true;
@@ -683,7 +797,8 @@ export default function WebContainerPreview({
 
       errorBufferRef.current = "";
       setError("");
-      setStatus("Repair applied. Restarting application...");
+      setBooting(true);
+      setStatus("Repair applied. Restarting and verifying application...");
 
       if (
         repairGeneration !== generationRef.current ||
@@ -705,7 +820,7 @@ export default function WebContainerPreview({
       ) return;
 
       await startDevelopmentServer(container, repairGeneration);
-      addLog("AI repair applied. Restarting the development preview...");
+      addLog("Repair files applied. Waiting for the restarted server to become ready...");
     } catch (e) {
       if (
         repairGeneration !== generationRef.current ||
@@ -738,6 +853,8 @@ export default function WebContainerPreview({
     installProcessRef.current?.kill();
     installProcessRef.current = null;
     repairingRef.current = false;
+    releaseWebContainer(ownerId);
+    containerRef.current = null;
 
     setRunning(false);
     setBooting(false);

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { GoogleGenAI } from "@google/genai";
 import { getOrCreateWorkspace } from "@/lib/supabase/workspace";
 import { supabaseAdmin } from "@/lib/supabase/admin";
+import { validateStudioFileSet } from "@/lib/studio/validate-project-files";
 
 const MAX_REPAIRS = 3;
 const MAX_FILE_SIZE = 80000;
@@ -231,6 +232,22 @@ REPAIR RULES:
     if (files.length + newFileCount > MAX_PROJECT_FILES) {
       throw new Error("The repair would exceed the project file limit.");
     }
+
+    const resultingFiles = new Map(
+      files.map(file => [file.path, String(file.content || "")])
+    );
+
+    for (const change of changes) {
+      resultingFiles.set(change.path, change.content);
+    }
+
+    validateStudioFileSet(
+      Array.from(resultingFiles, ([path, content]) => ({ path, content })),
+      {
+        maxFiles: MAX_PROJECT_FILES,
+        maxFileSize: MAX_FILE_SIZE
+      }
+    );
 
     const resultingSize = files.reduce(
       (sum, file) => sum + String(file.content || "").length,

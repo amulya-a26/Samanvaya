@@ -73,6 +73,21 @@ useEffect(()=>{
 
   const [analysisError,setAnalysisError]=useState("");
   const [analyzing,setAnalyzing]=useState(false);
+  const [discovery,setDiscovery]=useState<any>(null);
+  const [translation,setTranslation]=useState<{original:string;english:string}|null>(null);
+  const [translationBusy,setTranslationBusy]=useState(false);
+  const [translationError,setTranslationError]=useState("");
+  const [selectedFeatures,setSelectedFeatures]=useState<string[]>([]);
+  const [customFeature,setCustomFeature]=useState("");
+  const [clarificationAnswers,setClarificationAnswers]=useState<{question:string;answer:string}[]>([]);
+  const [finalizing,setFinalizing]=useState(false);
+  const [guidedStage,setGuidedStage]=useState<"idea"|"translation"|"features"|"clarify"|"review"|"complete">("idea");
+  const [intakeFiles,setIntakeFiles]=useState<File[]>([]);
+  const [referenceUrl,setReferenceUrl]=useState("");
+  const [voiceLanguage,setVoiceLanguage]=useState("en-IN");
+  const [voiceMessage,setVoiceMessage]=useState("");
+  const [listening,setListening]=useState(false);
+
  const [notifications,setNotifications]=useState(true);
  const [tab,setTab]=useState("Overview");
  const [added,setAdded]=useState(false);
@@ -219,31 +234,255 @@ useEffect(()=>{
 },[activeProject?.id,activeRecord?.id,activeRecord?.analysisId]);
 
 
- const runAnalysis=async()=>{
-    if(input.trim().length<20){
-      setAnalysisError("Please enter at least 20 characters.");
+ const addIntakeFiles=(files: FileList | File[])=>{
+    const allowed=["image/jpeg","image/png","image/webp","application/pdf"];
+    const accepted=Array.from(files).filter(f=>allowed.includes(f.type)&&f.size<=8*1024*1024);
+    setIntakeFiles(current=>[...current,...accepted]
+      .filter((f,i,a)=>a.findIndex(x=>x.name===f.name&&x.size===f.size)===i).slice(0,4));
+  };
+
+  const makeIntakeForm=(englishOverride?:string)=>{
+    const form=new FormData();
+    form.append("request",input.trim());
+    if(englishOverride) form.append("englishRequest",englishOverride);
+    form.append("referenceUrl",referenceUrl.trim());
+    intakeFiles.forEach(file=>form.append("files",file));
+    return form;
+  };
+
+  const toggleVoice=()=>{
+    if(listening){
+      try{(window as any).__samanvayaRecognition?.stop();}catch{}
+      setVoiceMessage("Finishing this recording and translating it into English...");
       return;
     }
-    setAnalyzing(true);
+
+    if(translationBusy){
+      setVoiceMessage("Please wait for the current translation to finish.");
+      return;
+    }
+
+    const w=window as any;
+    const Speech=w.SpeechRecognition||w.webkitSpeechRecognition;
+
+    if(!Speech){
+      setVoiceMessage("Voice input is not supported. Try Chrome.");
+      return;
+    }
+
+    const recognition=new Speech();
+    let spokenText="";
+
+    recognition.lang=voiceLanguage;
+    recognition.continuous=true;
+    recognition.interimResults=false;
+
+    recognition.onresult=(event:any)=>{
+      for(let i=event.resultIndex;i<event.results.length;i++){
+        if(event.results[i].isFinal){
+          const phrase=event.results[i][0]?.transcript?.trim();
+          if(phrase) spokenText=(spokenText+" "+phrase).trim();
+        }
+      }
+
+      if(spokenText){
+        setVoiceMessage("Speech captured. Keep speaking or stop to translate this segment.");
+      }
+    };
+
+    recognition.onerror=(event:any)=>{
+      setListening(false);
+      (window as any).__samanvayaRecognition=null;
+      setVoiceMessage(
+        event.error==="not-allowed"
+          ?"Microphone permission denied. Allow microphone access."
+          :"Microphone error. Please try again."
+      );
+    };
+
+    recognition.onend=async()=>{
+      setListening(false);
+      (window as any).__samanvayaRecognition=null;
+
+      const segment=spokenText.trim();
+
+      if(!segment){
+        setVoiceMessage("No speech detected. Start recording and try again.");
+        return;
+      }
+
+      setTranslationBusy(true);
+      setTranslationError("");
+      setVoiceMessage("Translating this recording into English...");
+
+      try{
+        const response=await fetch("/api/translate",{
+          method:"POST",
+          headers:{"Content-Type":"application/json"},
+          credentials:"same-origin",
+          body:JSON.stringify({text:segment})
+        });
+
+        const data=await response.json();
+
+        if(!response.ok||!data.success){
+          throw new Error(data.error||"Translation failed.");
+        }
+
+        const english=(data.englishText||"").trim();
+        if(!english) throw new Error("Gemini returned an empty translation.");
+
+        setInput(current=>[current.trim(),english].filter(Boolean).join("\n"));
+
+        setTranslation(previous=>({
+          original:[previous?.original||"",data.originalText||segment].filter(Boolean).join("\n"),
+          english:[previous?.english||"",english].filter(Boolean).join("\n")
+        }));
+
+        setGuidedStage("idea");
+        setVoiceMessage("English translation added. You can record another segment now.");
+
+      }catch(error){
+        const message=error instanceof Error?error.message:"Voice translation failed.";
+        setTranslationError(message);
+        setVoiceMessage("Translation failed. Please record that segment again.");
+      }finally{
+        setTranslationBusy(false);
+      }
+    };
+
+    try{
+      recognition.start();
+      (window as any).__samanvayaRecognition=recognition;
+      setListening(true);
+      setVoiceMessage("Listening… speak in your selected language.");
+    }catch{
+      setListening(false);
+      setVoiceMessage("Could not start microphone.");
+    }
+  };
+
+  const runAnalysis=async()=>{
+    if(input.trim().length<3 && intakeFiles.length===0 && !referenceUrl.trim()){
+      setAnalysisError("Please describe your project in at least 3 characters.");
+      return;
+    }
+
     setAnalysisError("");
     setAnalysisResult(null);
+    setDiscovery(null);
+    setSelectedFeatures([]);
+    setClarificationAnswers([]);
     setSent(false);
+
+    if(!input.trim()){
+      await continueToDiscovery("");
+      return;
+    }
+
+    setTranslationBusy(true);
+    setTranslationError("");
+    setAnalyzing(false);
+
     try{
-      const response=await fetch("/api/analyze",{
+      const response=await fetch("/api/translate",{
         method:"POST",
         headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({request:input.trim()})
+        credentials:"same-origin",
+        body:JSON.stringify({text:input.trim()})
       });
       const data=await response.json();
       if(!response.ok || !data.success){
-        throw new Error(data.error?.message || "Analysis failed. Please try again.");
+        throw new Error(data.error || "Translation failed. Please try again.");
       }
-      setAnalysisResult(data); setActiveProjectId(data.projectId); setBrief(data.brief?.text || ""); fetch("/api/projects").then(r=>r.json()).then(d=>setLiveProjects(d.projects||[])).catch(console.error);
-      setSent(true);
+      setTranslation({
+        original:data.originalText || input.trim(),
+        english:data.englishText || ""
+      });
+      setGuidedStage("translation");
     }catch(error){
-      setAnalysisError(error instanceof Error?error.message:"Unable to connect to the analysis service.");
+      setTranslationError(error instanceof Error?error.message:"Unable to translate your request.");
+    }finally{
+      setTranslationBusy(false);
+    }
+  };
+
+  const continueToDiscovery=async(english:string)=>{
+    setAnalyzing(true);
+    setAnalysisError("");
+    try{
+      const response=await fetch("/api/discover",{
+        method:"POST",
+        body:makeIntakeForm(english)
+      });
+      const data=await response.json();
+      if(!response.ok || !data.success){
+        throw new Error(data.error || "Project discovery failed. Please try again.");
+      }
+      setDiscovery(data);
+      setSelectedFeatures((data.recommendations||[])
+        .filter((item:any)=>item.priority==="high")
+        .map((item:any)=>item.title));
+      setGuidedStage("features");
+    }catch(error){
+      setAnalysisError(error instanceof Error?error.message:"Unable to connect to discovery service.");
     }finally{
       setAnalyzing(false);
+    }
+  };
+
+  const toggleFeature=(feature:string)=>{
+    setSelectedFeatures(current=>
+      current.includes(feature)?current.filter(item=>item!==feature):[...current,feature]
+    );
+  };
+
+  const addCustomFeature=()=>{
+    const feature=customFeature.trim();
+    if(!feature)return;
+    if(!selectedFeatures.some(item=>item.toLowerCase()===feature.toLowerCase())){
+      setSelectedFeatures(current=>[...current,feature]);
+    }
+    setCustomFeature("");
+  };
+
+  const finalizeProject=async()=>{
+    if(!selectedFeatures.length){
+      setAnalysisError("Select at least one feature before continuing.");
+      return;
+    }
+
+    setFinalizing(true);
+    setAnalysisError("");
+
+    try{
+      const form=makeIntakeForm();
+      if(translation?.english) form.append("englishRequest",translation.english);
+      form.append("approvedFeatures",JSON.stringify(selectedFeatures));
+      form.append("clarificationAnswers",JSON.stringify(clarificationAnswers));
+      const response=await fetch("/api/finalize",{
+        method:"POST",
+        body:form
+      });
+      const data=await response.json();
+      if(!response.ok || !data.success){
+        throw new Error(data.error || "Project finalization failed.");
+      }
+
+      setAnalysisResult(data);
+      setBrief(data.brief?.text || "");
+      setActiveProjectId(data.projectId);
+      setGuidedStage("complete");
+      setSent(true);
+      const projectsResponse=await fetch("/api/projects");
+      if(projectsResponse.ok){
+        const projectsData=await projectsResponse.json();
+        setLiveProjects(projectsData.projects||[]);
+      }
+    }catch(error){
+      setAnalysisError(error instanceof Error?error.message:"Unable to finalize the project.");
+    }finally{
+      setFinalizing(false);
     }
   };
 
@@ -493,16 +732,167 @@ useEffect(()=>{
     <div className="panel">
       <div className="panel-heading"><h3><Sparkles/> Request analyzer</h3><span className="status-pill in-progress">SAMANVAYA Intelligence</span></div>
       <label className="field-label">PROJECT REQUEST</label>
-      <textarea className="large-textarea" placeholder="Paste the client's original project message here..." value={input} onChange={e=>setInput(e.target.value)}/>
+      <textarea
+        className="large-textarea"
+        placeholder="Describe the project, paste client requirements, or dictate. You can also paste an image here..."
+        value={input}
+        onChange={e=>setInput(e.target.value)}
+        onPaste={e=>{
+          const images=Array.from(e.clipboardData.items)
+            .filter(item=>item.type.startsWith("image/"))
+            .map(item=>item.getAsFile())
+            .filter(Boolean) as File[];
+          if(images.length){e.preventDefault();addIntakeFiles(images);}
+        }}
+      />
+      <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center",marginTop:10}}>
+        <label className="outline-btn" style={{cursor:"pointer"}}>
+          <Upload size={15}/> Add images / PDF
+          <input hidden type="file" multiple accept="image/jpeg,image/png,image/webp,application/pdf"
+            onChange={e=>{if(e.target.files)addIntakeFiles(e.target.files);e.currentTarget.value="";}}/>
+        </label>
+        <button type="button" className="outline-btn" onClick={toggleVoice}>
+          {listening?"Stop voice input":"🎙 Voice to text"}
+        </button>
+        <select value={voiceLanguage} onChange={e=>setVoiceLanguage(e.target.value)} aria-label="Voice language"
+          style={{padding:9,border:"1px solid #cbd5e1",borderRadius:8}}>
+          <option value="en-IN">English (India)</option>
+          <option value="te-IN">Telugu</option>
+          <option value="hi-IN">Hindi</option>
+          <option value="ta-IN">Tamil</option>
+          <option value="kn-IN">Kannada</option>
+          <option value="ml-IN">Malayalam</option>
+          <option value="bn-IN">Bengali</option>
+          <option value="mr-IN">Marathi</option>
+          <option value="gu-IN">Gujarati</option>
+          <option value="pa-IN">Punjabi</option>
+          <option value="ur-IN">Urdu</option>
+          <option value="es-ES">Spanish</option>
+          <option value="fr-FR">French</option>
+          <option value="de-DE">German</option>
+          <option value="ar-SA">Arabic</option>
+        </select>
+      </div>
+      {voiceMessage&&<small role="status" style={{display:"block",marginTop:6}}>{voiceMessage}</small>}
+      <div onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();addIntakeFiles(e.dataTransfer.files);}}
+        style={{marginTop:10,padding:12,border:"1px dashed #818cf8",borderRadius:10,fontSize:12}}>
+        Drag and drop JPG, PNG, WEBP or PDF files here, or paste an image into the description.
+        Maximum 4 files, 8 MB each.
+      </div>
+      {intakeFiles.length>0&&<div style={{display:"flex",gap:8,flexWrap:"wrap",marginTop:9}}>
+        {intakeFiles.map((file,index)=><span key={file.name+file.size}
+          style={{padding:"6px 9px",background:"#eef2ff",borderRadius:8,fontSize:12,color:"#3730a3"}}>
+          {file.name}
+          <button type="button" onClick={()=>setIntakeFiles(current=>current.filter((_,i)=>i!==index))}> × </button>
+        </span>)}
+      </div>}
+      <label className="field-label" style={{display:"block",marginTop:14}}>REFERENCE WEBSITE (OPTIONAL)</label>
+      <input type="url" value={referenceUrl} onChange={e=>setReferenceUrl(e.target.value)}
+        placeholder="https://example.com"
+        style={{width:"100%",padding:11,border:"1px solid #cbd5e1",borderRadius:9}}/>
+      <small style={{display:"block",marginTop:5}}>Reference URL is stored as a link; the website is not fetched.</small>
       <div className="field-footer">
         <span>{input.length} characters</span>
         <button className="text-link" onClick={()=>setInput("Build a modern website for my business with a contact form, responsive design, user authentication and an admin dashboard.")}>Use sample request</button>
       </div>
-      <button className="primary full-btn" disabled={analyzing} onClick={runAnalysis}>
-        <Sparkles size={16}/> {analyzing?"Analyzing project...":"Analyze project request"}
+      <button className="primary full-btn" disabled={analyzing||translationBusy} onClick={runAnalysis}>
+        <Sparkles size={16}/> {translationBusy?"Translating request...":"Translate request"}
       </button>
+      {translationError&&<p role="alert" style={{color:"#dc2626",marginTop:12}}>{translationError}</p>}
+      {guidedStage==="translation"&&translation&&<div style={{marginTop:24,padding:20,borderRadius:16,border:"1px solid #a5b4fc",display:"grid",gap:16}}>
+        <div>
+          <h3 style={{fontWeight:700,marginBottom:8}}>Original request</h3>
+          <div style={{whiteSpace:"pre-wrap",padding:14,borderRadius:10,background:"rgba(148,163,184,0.10)"}}>{translation.original}</div>
+        </div>
+        <div>
+          <h3 style={{fontWeight:700,marginBottom:8}}>English translation — review and edit</h3>
+          <textarea
+            value={translation.english}
+            onChange={event=>setTranslation(current=>current?{...current,english:event.target.value}:current)}
+            rows={6}
+            style={{width:"100%",padding:14,borderRadius:10,border:"1px solid #a5b4fc",background:"transparent",color:"inherit",resize:"vertical"}}
+          />
+        </div>
+        <div style={{display:"flex",gap:12,flexWrap:"wrap"}}>
+          <button type="button" className="secondary" onClick={()=>setGuidedStage("idea")}>Back to original</button>
+          <button type="button" className="primary" disabled={!translation.english.trim()||analyzing} onClick={()=>continueToDiscovery(translation.english.trim())}>
+            {analyzing?"Preparing discovery...":"Continue to discovery"}
+          </button>
+        </div>
+      </div>}
+      {discovery&&guidedStage!=="complete"&&guidedStage!=="translation"&&<div style={{marginTop:24,display:"grid",gap:18}}>
+        <div style={{padding:18,borderRadius:13,background:"#eef2ff",border:"1px solid #c7d2fe"}}>
+          <div style={{fontSize:11,fontWeight:800,letterSpacing:1,color:"#4338ca"}}>PROJECT DISCOVERY</div>
+          <h3 style={{fontSize:20,fontWeight:800,color:"#172554",margin:"8px 0"}}>{discovery.projectCategory}</h3>
+          <p style={{fontSize:13,lineHeight:1.7,color:"#475569",margin:0}}>{discovery.projectSummary}</p>
+        </div>
+
+        <div>
+          <div style={{display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap",alignItems:"center"}}>
+            <h3 style={{margin:0,color:"#172554"}}>Choose the features you need</h3>
+            <span style={{fontSize:12,color:"#64748b"}}>{selectedFeatures.length} selected</span>
+          </div>
+          <p style={{fontSize:13,color:"#64748b"}}>These are AI suggestions, not confirmed client requirements. Select only what belongs in your project.</p>
+          <div style={{display:"grid",gap:10}}>
+            {(discovery.recommendations||[]).map((feature:any,index:number)=>{
+              const checked=selectedFeatures.includes(feature.title);
+              return <label key={feature.title+"-"+index} style={{display:"flex",gap:12,alignItems:"flex-start",padding:14,borderRadius:12,border:checked?"2px solid #6366f1":"1px solid #e2e8f0",background:checked?"#eef2ff":"#fff",cursor:"pointer"}}>
+                <input type="checkbox" checked={checked} onChange={()=>toggleFeature(feature.title)} style={{marginTop:4}}/>
+                <span style={{flex:1}}>
+                  <span style={{display:"flex",justifyContent:"space-between",gap:8,flexWrap:"wrap"}}>
+                    <strong style={{fontSize:14,color:"#1e293b"}}>{feature.title}</strong>
+                    <small style={{color:"#64748b"}}>{feature.category} · {feature.priority} priority</small>
+                  </span>
+                  <span style={{display:"block",fontSize:12,lineHeight:1.6,color:"#64748b",marginTop:5}}>{feature.description}</span>
+                </span>
+              </label>;
+            })}
+          </div>
+        </div>
+
+        <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+          <input value={customFeature} onChange={e=>setCustomFeature(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();addCustomFeature();}}} placeholder="Add your own feature..." style={{flex:1,minWidth:180,padding:12,border:"1px solid #cbd5e1",borderRadius:9}}/>
+          <button type="button" className="outline-btn" onClick={addCustomFeature}>Add feature</button>
+        </div>
+
+        {selectedFeatures.length>0&&<div style={{padding:14,borderRadius:11,background:"#f8fafc",border:"1px solid #e2e8f0"}}>
+          <strong style={{fontSize:13,color:"#334155"}}>Your selected scope</strong>
+          <div style={{display:"flex",gap:7,flexWrap:"wrap",marginTop:10}}>
+            {selectedFeatures.map(feature=><button type="button" key={feature} onClick={()=>toggleFeature(feature)} title="Remove feature" style={{border:"1px solid #c7d2fe",background:"#eef2ff",color:"#3730a3",borderRadius:20,padding:"6px 10px",fontSize:12,cursor:"pointer"}}>{feature} ×</button>)}
+          </div>
+        </div>}
+
+        <div style={{display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap"}}>
+          <button type="button" className="outline-btn" onClick={()=>{setDiscovery(null);setGuidedStage("idea");setSelectedFeatures([]);}}>Start over</button>
+          <button type="button" className="primary" disabled={!selectedFeatures.length} onClick={()=>setGuidedStage("review")}>Review selected scope <ArrowRight size={15}/></button>
+        </div>
+
+        {guidedStage==="review"&&<div style={{padding:18,borderRadius:13,border:"1px solid #a5b4fc",background:"#f8faff"}}>
+          <h3 style={{margin:"0 0 8px",color:"#172554"}}>Review before finalizing</h3>
+          <p style={{fontSize:13,color:"#64748b",lineHeight:1.6}}>The following features will be saved as user-approved scope. They will remain separate from evidence extracted from the original request.</p>
+          <ul style={{paddingLeft:20,color:"#334155",fontSize:13,lineHeight:1.9}}>
+            {selectedFeatures.map(feature=><li key={feature}>{feature}</li>)}
+          </ul>
+          <div style={{display:"grid",gap:12,marginTop:16}}>
+            <strong style={{fontSize:13,color:"#334155"}}>Optional clarifications</strong>
+            {(discovery.questions||[]).slice(0,4).map((question:string,index:number)=>{
+              const existing=clarificationAnswers.find(item=>item.question===question)?.answer||"";
+              return <label key={question} style={{display:"grid",gap:6,fontSize:12,color:"#475569"}}>
+                {question}
+                <input value={existing} onChange={e=>setClarificationAnswers(current=>[
+                  ...current.filter(item=>item.question!==question),
+                  ...(e.target.value.trim()?[{question,answer:e.target.value}]:[])
+                ])} placeholder="Optional answer..." style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8}}/>
+              </label>;
+            })}
+          </div>
+          <button type="button" className="primary full-btn" disabled={finalizing} onClick={finalizeProject} style={{marginTop:18}}>
+            {finalizing?"Finalizing and saving...":"Confirm scope and create project"}
+          </button>
+        </div>}
+      </div>}
       {analysisError&&<p className="error-message" role="alert">{analysisError}</p>}
-      {analyzing&&<p className="muted">Sending your request to SAMANVAYA Intelligence and saving the results...</p>}
+      {analyzing&&<p className="muted">Asking SAMANVAYA to explore relevant features. No project is saved at this stage...</p>}
     </div>
     <div className="panel analyzer-side">
       <h3>What you'll receive</h3>

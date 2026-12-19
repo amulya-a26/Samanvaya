@@ -3,12 +3,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import WebContainerPreview from "@/components/studio/webcontainer-preview";
+import QualityIntelligence from "@/components/studio/quality-intelligence";
 import JSZip from "jszip";
 import {
   ArrowLeft, Bot, CheckCircle2, ChevronRight, Code2, Copy,
   Download, FileCode2, Folder, FolderOpen, History, Loader2,
   Monitor, Play, RefreshCw, Send, Smartphone, Sparkles,
-  Terminal, AlertCircle, Layers, FileText, Trash2
+  Terminal, AlertCircle, Layers, FileText, Trash2, ShieldCheck
 } from "lucide-react";
 
 type Project = {
@@ -94,7 +95,7 @@ export default function DevelopmentStudio() {
   const [deletingProject, setDeletingProject] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [panel, setPanel] = useState<"editor" | "preview" | "architecture" | "history">("editor");
+  const [panel, setPanel] = useState<"editor" | "preview" | "architecture" | "history" | "quality">("editor");
   const [device, setDevice] = useState<"desktop" | "mobile">("desktop");
 
   const selectedProject = projects.find(p => p.id === projectId);
@@ -542,7 +543,8 @@ export default function DevelopmentStudio() {
                   ["editor", "Code Editor", Code2],
                   ["preview", "Preview", Play],
                   ["architecture", "Architecture", Layers],
-                  ["history", "Run History", History]
+                  ["history", "Run History", History],
+                  ["quality", "Quality", ShieldCheck]
                 ] as const).map(([value, label, Icon]) => (
                   <button key={value} onClick={() => setPanel(value)}
                     className={`flex items-center gap-2 px-3 py-2 rounded-lg text-xs whitespace-nowrap ${panel === value ? "bg-violet-600 text-white" : "text-slate-400 hover:bg-white/5"}`}>
@@ -732,6 +734,11 @@ export default function DevelopmentStudio() {
                     </div>
                   </div>
                 )}
+                <QualityIntelligence
+                  files={activeRun.files || []}
+                  runId={activeRun.id}
+                  visible={panel === "quality"}
+                />
               </>
             )}
           </section>
@@ -739,7 +746,7 @@ export default function DevelopmentStudio() {
       </div>
 
       <footer className="px-5 pb-5 text-center text-[10px] text-slate-600">
-        Generated source files are stored in your workspace. Build execution, automated testing and deployment require a separate isolated runtime.
+        Generated source files are stored in your workspace. Quality Intelligence performs static checks; build, test execution and deployment are separate verification steps.
       </footer>
     </main>
   );

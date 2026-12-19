@@ -70,6 +70,7 @@ async function generateWithTimeout(
   model: string,
   request: string,
   timeoutMs: number,
+  attachments: { mimeType: string; data: string }[] = [],
 ): Promise<string> {
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -87,7 +88,17 @@ async function generateWithTimeout(
 
     const generation = ai.models.generateContent({
       model,
-      contents: buildUserPrompt(request),
+      contents: attachments.length
+        ? [{
+            role: "user",
+            parts: [
+              { text: buildUserPrompt(request) },
+              ...attachments.map((item) => ({
+                inlineData: { mimeType: item.mimeType, data: item.data },
+              })),
+            ],
+          }]
+        : buildUserPrompt(request),
       config: {
         systemInstruction: SYSTEM_PROMPT,
         responseMimeType: "application/json",
@@ -197,6 +208,7 @@ function parseAnalysis(text: string): unknown {
 export async function analyzeRequest(
   request: string,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  attachments: { mimeType: string; data: string }[] = [],
 ): Promise<unknown> {
   const apiKey = process.env.GEMINI_API_KEY;
 
@@ -245,6 +257,7 @@ export async function analyzeRequest(
           model,
           request,
           timeoutMs,
+          attachments,
         );
 
         const result = parseAnalysis(text);
